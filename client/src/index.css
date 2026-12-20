@@ -1,0 +1,19 @@
+@import "tailwindcss";
+@layer components {
+  .input { @apply w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm shadow-sm transition placeholder:text-slate-400 focus:border-blue-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600; }
+  .btn { @apply inline-flex min-h-10 items-center justify-center rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-60; }
+  .btn-secondary { @apply inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-60; }
+  .card { @apply min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm; }
+  .summary-card { @apply min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm; }
+  .link { @apply text-sm font-medium text-blue-700 hover:text-blue-800 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-60; }
+  .nav-item { @apply flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600; }
+  .nav-item-active { @apply bg-blue-50 text-blue-700; }
+  .top-nav-item { @apply rounded-lg px-3 py-2 text-sm font-medium text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600; }
+  .top-nav-item-active { @apply bg-blue-50 text-blue-700; }
+}
+
+.app-background {
+  background-color: #edf1f7;
+  background-image: radial-gradient(rgba(71, 85, 105, 0.14) 0.7px, transparent 0.7px);
+  background-size: 15px 15px;
+}
