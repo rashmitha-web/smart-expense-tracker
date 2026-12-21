@@ -3,7 +3,7 @@ import { api, download, formatDate, money, today } from './api.js';
 import Charts from './Charts.jsx';
 import CsvImportDialog from './CsvImportDialog.jsx';
 
-const blank = () => ({ type: 'EXPENSE', amount: '', txn_date: today(), note: '', category_id: '' });
+const blank = () => ({ type: 'EXPENSE', amount: '', txn_date: today(), note: '', category_id: '', currency: 'INR' });
 const pageSize = 8;
 
 export default function Dashboard({ currency = 'INR', dateFormat = 'DMY', userName = 'there' }) {
@@ -218,8 +218,14 @@ export default function Dashboard({ currency = 'INR', dateFormat = 'DMY', userNa
           </select>
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium" htmlFor="txn-amount">Amount ({currency})</label>
+          <label className="mb-1 block text-sm font-medium" htmlFor="txn-amount">Amount ({form.currency})</label>
           <input id="txn-amount" className="input" type="number" step="0.01" min="0.01" placeholder="e.g. 850.00" value={form.amount} onChange={set('amount')} required />
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-medium" htmlFor="txn-currency">Currency</label>
+          <select id="txn-currency" className="input" value={form.currency} onChange={set('currency')}>
+            {['INR', 'USD', 'EUR', 'GBP', 'CAD', 'AUD'].map((code) => <option key={code} value={code}>{code}</option>)}
+          </select>
         </div>
         <div>
           <label className="mb-1 block text-sm font-medium" htmlFor="txn-date">Date</label>

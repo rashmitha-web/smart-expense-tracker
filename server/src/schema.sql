@@ -72,3 +72,77 @@ CREATE TABLE IF NOT EXISTS recurring_transactions (
   FOREIGN KEY (category_id) REFERENCES categories(category_id),
   INDEX idx_recurring_due (user_id, active, next_date)
 );
+CREATE TABLE IF NOT EXISTS savings_goals (
+  goal_id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  target_amt DECIMAL(12,2) NOT NULL,
+  saved_amt DECIMAL(12,2) NOT NULL DEFAULT 0,
+  target_date DATE NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS shared_budgets (
+  shared_budget_id INT AUTO_INCREMENT PRIMARY KEY,
+  owner_id INT NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  month CHAR(7) NOT NULL,
+  limit_amt DECIMAL(12,2) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (owner_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS shared_budget_members (
+  member_id INT AUTO_INCREMENT PRIMARY KEY,
+  shared_budget_id INT NOT NULL,
+  email VARCHAR(120) NOT NULL,
+  member_name VARCHAR(80) NOT NULL DEFAULT '',
+  share_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
+  UNIQUE (shared_budget_id,email),
+  FOREIGN KEY (shared_budget_id) REFERENCES shared_budgets(shared_budget_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS shared_budget_expenses (
+  expense_id INT AUTO_INCREMENT PRIMARY KEY,
+  shared_budget_id INT NOT NULL,
+  member_email VARCHAR(120) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  note VARCHAR(200) NOT NULL DEFAULT '',
+  expense_date DATE NOT NULL,
+  FOREIGN KEY (shared_budget_id) REFERENCES shared_budgets(shared_budget_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS bill_reminders (
+  reminder_id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  due_date DATE NOT NULL,
+  recurrence ENUM('NONE','MONTHLY','QUARTERLY','YEARLY') NOT NULL DEFAULT 'MONTHLY',
+  paid BOOLEAN NOT NULL DEFAULT FALSE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+  INDEX idx_bill_due (user_id, active, due_date)
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+  subscription_id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL,
+  cycle ENUM('MONTHLY','QUARTERLY','YEARLY') NOT NULL DEFAULT 'MONTHLY',
+  next_date DATE NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  auto_detected BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS currency_rates (
+  currency CHAR(3) PRIMARY KEY,
+  rate_to_base DECIMAL(16,8) NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS accountability (
+  user_id INT PRIMARY KEY,
+  weekly_limit DECIMAL(12,2) NOT NULL DEFAULT 0,
+  streak INT UNSIGNED NOT NULL DEFAULT 0,
+  best_streak INT UNSIGNED NOT NULL DEFAULT 0,
+  challenge_start DATE NULL,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);

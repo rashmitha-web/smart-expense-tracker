@@ -29,9 +29,23 @@ const [authVersionColumn] = await root.query(
 if (!authVersionColumn.length) {
   await root.query('ALTER TABLE users ADD COLUMN auth_version INT UNSIGNED NOT NULL DEFAULT 0');
 }
+for (const [column, definition] of [
+  ['currency', "VARCHAR(3) NOT NULL DEFAULT 'INR'"],
+  ['original_amount', 'DECIMAL(12,2) NULL'],
+  ['exchange_rate', 'DECIMAL(16,8) NOT NULL DEFAULT 1'],
+]) {
+  const [columnRow] = await root.query(
+    'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME=?',
+    [dbName, 'transactions', column],
+  );
+  if (!columnRow.length) await root.query(`ALTER TABLE transactions ADD COLUMN ${column} ${definition}`);
+}
 await root.end();
 
 for (const c of defaults) await q('INSERT IGNORE INTO categories (name,type,keywords) VALUES (?,?,?)', c);
+for (const [currency, rate] of [
+  ['INR', 1], ['USD', 83], ['EUR', 90], ['GBP', 106], ['CAD', 61], ['AUD', 54],
+]) await q('INSERT IGNORE INTO currency_rates (currency,rate_to_base) VALUES (?,?)', [currency, rate]);
 const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
 if (ADMIN_EMAIL && ADMIN_PASSWORD) {
   await q("INSERT IGNORE INTO users (name,email,password_hash,role) VALUES ('Admin',?,?,'ADMIN')",

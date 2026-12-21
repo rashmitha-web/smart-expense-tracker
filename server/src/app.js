@@ -242,6 +242,10 @@ async function readTxn(body) {
   const date = String(body.txn_date ?? '');
   if (!isDate(date)) throw fail(400, 'Enter a valid date');
   const note = text(body.note, 200);
+  const currency = ['INR', 'USD', 'EUR', 'GBP', 'CAD', 'AUD'].includes(body.currency) ? body.currency : 'INR';
+  const [rateRow] = await q('SELECT rate_to_base FROM currency_rates WHERE currency=?', [currency]);
+  const exchangeRate = Number(rateRow?.rate_to_base || 1);
+  const baseAmount = Math.round(amount * exchangeRate * 100) / 100;
   const type = body.type ?? 'EXPENSE';
   if (type !== 'INCOME' && type !== 'EXPENSE') {
     throw fail(400, 'Pick income or expense');
@@ -253,19 +257,23 @@ async function readTxn(body) {
     : categorize(note, all, type);
   if (!cat) throw fail(400, 'Unknown category');
   if (type && cat.type !== type) throw fail(400, 'Choose a category matching the transaction type');
-  return { cat, values: [cat.category_id, amount, date, note] };
+  return { cat, values: [cat.category_id, baseAmount, date, note, currency, amount, exchangeRate] };
 }
 
 app.get('/api/transactions', async (req, res) => res.json(await txnsFor(req.user.user_id, req.query.month)));
 app.post('/api/transactions', async (req, res) => {
   const { cat, values } = await readTxn(req.body);
-  const r = await q('INSERT INTO transactions (user_id,category_id,amount,txn_date,note) VALUES (?,?,?,?,?)', [req.user.user_id, ...values]);
+  const r = await q(
+    'INSERT INTO transactions (user_id,category_id,amount,txn_date,note,currency,original_amount,exchange_rate) VALUES (?,?,?,?,?,?,?,?)',
+    [req.user.user_id, ...values],
+  );
   await checkBudgets(req.user.user_id);
   res.status(201).json({ txn_id: r.insertId, category: cat.name });
 });
 app.put('/api/transactions/:id', async (req, res) => {
   const { values } = await readTxn(req.body);
-  const r = await q('UPDATE transactions SET category_id=?,amount=?,txn_date=?,note=? WHERE txn_id=? AND user_id=?',
+  const r = await q(
+    'UPDATE transactions SET category_id=?,amount=?,txn_date=?,note=?,currency=?,original_amount=?,exchange_rate=? WHERE txn_id=? AND user_id=?',
     [...values, Number(req.params.id) || 0, req.user.user_id]);
   if (!r.affectedRows) throw fail(404, 'Transaction not found');
   await checkBudgets(req.user.user_id);
@@ -354,6 +362,259 @@ app.get('/api/alerts', async (req, res) => res.json(await q(
 app.post('/api/alerts/read', async (req, res) => {
   await q("UPDATE alerts a JOIN budgets b USING (budget_id) SET a.status='READ' WHERE b.user_id=?", [req.user.user_id]);
   res.json({ ok: true });
+});
+
+// ---- 4.0 Planning tools ----
+app.get('/api/goals', async (req, res) => res.json(await q(
+  'SELECT * FROM savings_goals WHERE user_id=? ORDER BY active DESC,target_date,name',
+  [req.user.user_id])));
+app.post('/api/goals', async (req, res) => {
+  const name = text(req.body.name, 80);
+  const target = money(req.body.target_amt);
+  const saved = Math.max(0, Number(req.body.saved_amt || 0));
+  const targetDate = req.body.target_date ? String(req.body.target_date) : null;
+  if (!name) throw fail(400, 'Enter a goal name');
+  if (targetDate && !isDate(targetDate)) throw fail(400, 'Enter a valid target date');
+  const r = await q(
+    'INSERT INTO savings_goals (user_id,name,target_amt,saved_amt,target_date) VALUES (?,?,?,?,?)',
+    [req.user.user_id, name, target, saved, targetDate]);
+  res.status(201).json({ goal_id: r.insertId });
+});
+app.put('/api/goals/:id', async (req, res) => {
+  const name = text(req.body.name, 80);
+  const target = money(req.body.target_amt);
+  const saved = Math.max(0, Number(req.body.saved_amt || 0));
+  const targetDate = req.body.target_date ? String(req.body.target_date) : null;
+  if (!name) throw fail(400, 'Enter a goal name');
+  if (targetDate && !isDate(targetDate)) throw fail(400, 'Enter a valid target date');
+  const r = await q(
+    'UPDATE savings_goals SET name=?,target_amt=?,saved_amt=?,target_date=?,active=? WHERE goal_id=? AND user_id=?',
+    [name, target, saved, targetDate, req.body.active !== false, Number(req.params.id) || 0, req.user.user_id]);
+  if (!r.affectedRows) throw fail(404, 'Goal not found');
+  res.json({ ok: true });
+});
+app.delete('/api/goals/:id', async (req, res) => {
+  await q('DELETE FROM savings_goals WHERE goal_id=? AND user_id=?', [Number(req.params.id) || 0, req.user.user_id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/shared-budgets', async (req, res) => {
+  const budgets = await q('SELECT * FROM shared_budgets WHERE owner_id=? ORDER BY month DESC,name',
+    [req.user.user_id]);
+  for (const budget of budgets) {
+    budget.members = await q('SELECT * FROM shared_budget_members WHERE shared_budget_id=?',
+      [budget.shared_budget_id]);
+    budget.expenses = await q('SELECT * FROM shared_budget_expenses WHERE shared_budget_id=? ORDER BY expense_date DESC',
+      [budget.shared_budget_id]);
+  }
+  res.json(budgets);
+});
+app.post('/api/shared-budgets', async (req, res) => {
+  const name = text(req.body.name, 80);
+  const month = String(req.body.month || '');
+  if (!name || !isMonth(month)) throw fail(400, 'Enter a name and valid month');
+  const r = await q('INSERT INTO shared_budgets (owner_id,name,month,limit_amt) VALUES (?,?,?,?)',
+    [req.user.user_id, name, month, money(req.body.limit_amt)]);
+  res.status(201).json({ shared_budget_id: r.insertId });
+});
+app.post('/api/shared-budgets/:id/members', async (req, res) => {
+  const [budget] = await q('SELECT shared_budget_id FROM shared_budgets WHERE shared_budget_id=? AND owner_id=?',
+    [Number(req.params.id) || 0, req.user.user_id]);
+  if (!budget) throw fail(404, 'Shared budget not found');
+  const email = text(req.body.email, 120).toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw fail(400, 'Enter a valid member email');
+  await q(
+    'INSERT INTO shared_budget_members (shared_budget_id,email,member_name,share_percent) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE member_name=?,share_percent=?',
+    [budget.shared_budget_id, email, text(req.body.member_name, 80), Number(req.body.share_percent || 0),
+      text(req.body.member_name, 80), Number(req.body.share_percent || 0)]);
+  res.json({ ok: true });
+});
+app.post('/api/shared-budgets/:id/expenses', async (req, res) => {
+  const [budget] = await q('SELECT shared_budget_id FROM shared_budgets WHERE shared_budget_id=? AND owner_id=?',
+    [Number(req.params.id) || 0, req.user.user_id]);
+  if (!budget) throw fail(404, 'Shared budget not found');
+  const date = String(req.body.expense_date || '');
+  if (!isDate(date)) throw fail(400, 'Enter a valid expense date');
+  await q(
+    'INSERT INTO shared_budget_expenses (shared_budget_id,member_email,amount,note,expense_date) VALUES (?,?,?,?,?)',
+    [budget.shared_budget_id, text(req.body.member_email, 120).toLowerCase(), money(req.body.amount),
+      text(req.body.note, 200), date]);
+  res.status(201).json({ ok: true });
+});
+app.delete('/api/shared-budgets/:id', async (req, res) => {
+  await q('DELETE FROM shared_budgets WHERE shared_budget_id=? AND owner_id=?',
+    [Number(req.params.id) || 0, req.user.user_id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/reminders', async (req, res) => res.json(await q(
+  'SELECT * FROM bill_reminders WHERE user_id=? ORDER BY active DESC,due_date',
+  [req.user.user_id])));
+app.post('/api/reminders', async (req, res) => {
+  const name = text(req.body.name, 80);
+  const dueDate = String(req.body.due_date || '');
+  const recurrence = ['NONE', 'MONTHLY', 'QUARTERLY', 'YEARLY'].includes(req.body.recurrence) ? req.body.recurrence : 'MONTHLY';
+  if (!name || !isDate(dueDate)) throw fail(400, 'Enter a name and valid due date');
+  const r = await q(
+    'INSERT INTO bill_reminders (user_id,name,amount,due_date,recurrence) VALUES (?,?,?,?,?)',
+    [req.user.user_id, name, Number(req.body.amount || 0), dueDate, recurrence]);
+  res.status(201).json({ reminder_id: r.insertId });
+});
+app.patch('/api/reminders/:id', async (req, res) => {
+  const [existing] = await q('SELECT * FROM bill_reminders WHERE reminder_id=? AND user_id=?',
+    [Number(req.params.id) || 0, req.user.user_id]);
+  if (!existing) throw fail(404, 'Reminder not found');
+  let dueDate = existing.due_date;
+  if (req.body.paid === true && existing.recurrence !== 'NONE') {
+    const date = new Date(`${existing.due_date}T00:00:00.000Z`);
+    const months = existing.recurrence === 'MONTHLY' ? 1 : existing.recurrence === 'QUARTERLY' ? 3 : 12;
+    date.setUTCMonth(date.getUTCMonth() + months);
+    dueDate = date.toISOString().slice(0, 10);
+  }
+  const r = await q(
+    'UPDATE bill_reminders SET paid=?,active=?,due_date=? WHERE reminder_id=? AND user_id=?',
+    [req.body.paid === true && existing.recurrence === 'NONE', req.body.active !== false,
+      dueDate, Number(req.params.id) || 0, req.user.user_id]);
+  if (!r.affectedRows) throw fail(404, 'Reminder not found');
+  res.json({ ok: true });
+});
+app.delete('/api/reminders/:id', async (req, res) => {
+  await q('DELETE FROM bill_reminders WHERE reminder_id=? AND user_id=?', [Number(req.params.id) || 0, req.user.user_id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/subscriptions', async (req, res) => {
+  const detected = await q(
+    `SELECT DISTINCT t.note,name_category.name
+     FROM transactions t
+     JOIN categories name_category ON name_category.category_id=t.category_id
+     WHERE t.user_id=? AND (LOWER(t.note) LIKE '%netflix%' OR LOWER(t.note) LIKE '%spotify%')
+     ORDER BY t.txn_id DESC LIMIT 20`,
+    [req.user.user_id]);
+  for (const row of detected) {
+    const name = /netflix/i.test(row.note) ? 'Netflix' : 'Spotify';
+    const [existing] = await q(
+      'SELECT subscription_id FROM subscriptions WHERE user_id=? AND LOWER(name)=LOWER(?)',
+      [req.user.user_id, name]);
+    if (!existing) {
+      const [amountRow] = await q(
+        `SELECT amount,txn_date FROM transactions
+         WHERE user_id=? AND LOWER(note) LIKE ? ORDER BY txn_date DESC LIMIT 1`,
+        [req.user.user_id, `%${name.toLowerCase()}%`]);
+      await q(
+        'INSERT INTO subscriptions (user_id,name,amount,cycle,next_date,auto_detected) VALUES (?,?,?,?,?,?)',
+        [req.user.user_id, name, Number(amountRow?.amount || 0), 'MONTHLY',
+          amountRow?.txn_date || null, true]);
+    }
+  }
+  res.json(await q(
+    'SELECT * FROM subscriptions WHERE user_id=? ORDER BY active DESC,next_date',
+    [req.user.user_id]));
+});
+app.post('/api/subscriptions', async (req, res) => {
+  const name = text(req.body.name, 80);
+  if (!name) throw fail(400, 'Enter a subscription name');
+  const cycle = ['MONTHLY', 'QUARTERLY', 'YEARLY'].includes(req.body.cycle) ? req.body.cycle : 'MONTHLY';
+  const nextDate = req.body.next_date ? String(req.body.next_date) : null;
+  if (nextDate && !isDate(nextDate)) throw fail(400, 'Enter a valid next date');
+  const r = await q(
+    'INSERT INTO subscriptions (user_id,name,amount,cycle,next_date,auto_detected) VALUES (?,?,?,?,?,?)',
+    [req.user.user_id, name, money(req.body.amount), cycle, nextDate, req.body.auto_detected === true]);
+  res.status(201).json({ subscription_id: r.insertId });
+});
+app.patch('/api/subscriptions/:id', async (req, res) => {
+  const r = await q(
+    'UPDATE subscriptions SET active=? WHERE subscription_id=? AND user_id=?',
+    [req.body.active !== false, Number(req.params.id) || 0, req.user.user_id]);
+  if (!r.affectedRows) throw fail(404, 'Subscription not found');
+  res.json({ ok: true });
+});
+app.delete('/api/subscriptions/:id', async (req, res) => {
+  await q('DELETE FROM subscriptions WHERE subscription_id=? AND user_id=?', [Number(req.params.id) || 0, req.user.user_id]);
+  res.json({ ok: true });
+});
+
+app.get('/api/currency-rates', async (req, res) => res.json(await q(
+  'SELECT currency,rate_to_base FROM currency_rates ORDER BY currency')));
+app.put('/api/currency-rates', async (req, res) => {
+  if (req.user.role !== 'ADMIN') throw fail(403, 'Admins only');
+  for (const [currency, rawRate] of Object.entries(req.body || {})) {
+    if (!['INR', 'USD', 'EUR', 'GBP', 'CAD', 'AUD'].includes(currency)) continue;
+    const rate = Number(rawRate);
+    if (!(rate > 0 && rate < 1000000)) throw fail(400, `Invalid exchange rate for ${currency}`);
+    await q('INSERT INTO currency_rates (currency,rate_to_base) VALUES (?,?) ON DUPLICATE KEY UPDATE rate_to_base=?',
+      [currency, rate, rate]);
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/accountability', async (req, res) => {
+  await q('INSERT IGNORE INTO accountability (user_id) VALUES (?)', [req.user.user_id]);
+  const [account] = await q('SELECT * FROM accountability WHERE user_id=?', [req.user.user_id]);
+  const todayDate = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const firstDay = new Date(`${todayDate}T00:00:00`);
+  const day = firstDay.getDay() || 7;
+  firstDay.setDate(firstDay.getDate() - day + 1);
+  const weekStart = firstDay.toISOString().slice(0, 10);
+  const [weekly] = await q(
+    `SELECT COALESCE(SUM(t.amount),0) spent FROM transactions t
+     JOIN categories c USING (category_id)
+     WHERE t.user_id=? AND c.type='EXPENSE' AND t.txn_date>=?`,
+    [req.user.user_id, weekStart]);
+  let streak = 0;
+  if (Number(account.weekly_limit) > 0) {
+    const currentStart = new Date(`${weekStart}T00:00:00.000Z`);
+    for (let index = 0; index < 8; index += 1) {
+      const start = new Date(currentStart);
+      start.setUTCDate(start.getUTCDate() - index * 7);
+      const end = new Date(start);
+      end.setUTCDate(end.getUTCDate() + 6);
+      const [row] = await q(
+        `SELECT COALESCE(SUM(t.amount),0) spent FROM transactions t
+         JOIN categories c USING (category_id)
+         WHERE t.user_id=? AND c.type='EXPENSE' AND t.txn_date BETWEEN ? AND ?`,
+        [req.user.user_id, start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)]);
+      if (Number(row.spent) <= Number(account.weekly_limit)) streak += 1;
+      else break;
+    }
+  }
+  const bestStreak = Math.max(Number(account.best_streak || 0), streak);
+  await q('UPDATE accountability SET streak=?,best_streak=? WHERE user_id=?',
+    [streak, bestStreak, req.user.user_id]);
+  res.json({ ...account, streak, best_streak: bestStreak, week_spent: weekly.spent, week_start: weekStart });
+});
+app.put('/api/accountability', async (req, res) => {
+  const limit = Number(req.body.weekly_limit || 0);
+  if (!(limit >= 0)) throw fail(400, 'Enter a valid weekly limit');
+  await q(
+    'INSERT INTO accountability (user_id,weekly_limit) VALUES (?,?) ON DUPLICATE KEY UPDATE weekly_limit=?',
+    [req.user.user_id, limit, limit]);
+  res.json({ ok: true });
+});
+
+app.get('/api/predictions', async (req, res) => {
+  const month = req.query.month && isMonth(req.query.month) ? req.query.month : new Date().toISOString().slice(0, 7);
+  const history = await q(
+    `SELECT DATE_FORMAT(t.txn_date,'%Y-%m') month,
+       SUM(IF(c.type='EXPENSE',t.amount,0)) expense
+     FROM transactions t JOIN categories c USING (category_id)
+     WHERE t.user_id=? AND t.txn_date<=LAST_DAY(CONCAT(?,'-01'))
+     GROUP BY month ORDER BY month DESC LIMIT 6`,
+    [req.user.user_id, month]);
+  const values = history.map((row) => Number(row.expense)).filter((value) => value >= 0);
+  const average = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+  const recent = values.slice(0, 3);
+  const weighted = recent.length
+    ? recent.reduce((sum, value, index) => sum + value * (recent.length - index), 0)
+      / recent.reduce((sum, _value, index) => sum + (recent.length - index), 0)
+    : 0;
+  const [current] = await q(
+    `SELECT COALESCE(SUM(t.amount),0) spent FROM transactions t JOIN categories c USING (category_id)
+     WHERE t.user_id=? AND c.type='EXPENSE' AND DATE_FORMAT(t.txn_date,'%Y-%m')=?`,
+    [req.user.user_id, month]);
+  const forecast = Math.round((weighted || average) * 100) / 100;
+  res.json({ month, average: Math.round(average * 100) / 100, forecast, spent: Number(current.spent),
+    remaining: Math.max(0, Math.round((forecast - Number(current.spent)) * 100) / 100), history: history.reverse() });
 });
 
 // ---- 4.0 Analytics ----
